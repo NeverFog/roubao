@@ -77,6 +77,11 @@ data class ProviderConfig(
 const val DEFAULT_MODEL = "qwen3-vl-plus"
 
 /**
+ * 默认语音唤醒词
+ */
+const val DEFAULT_WAKE_WORD = "小灵"
+
+/**
  * 应用设置
  */
 data class AppSettings(
@@ -87,7 +92,10 @@ data class AppSettings(
     val maxSteps: Int = 25,
     val cloudCrashReportEnabled: Boolean = true,
     val rootModeEnabled: Boolean = false,
-    val suCommandEnabled: Boolean = false
+    val suCommandEnabled: Boolean = false,
+    val asrApiKey: String = "",  // 火山引擎 / 豆包语音识别 Key
+    val wakeWord: String = DEFAULT_WAKE_WORD,
+    val wakeListeningEnabled: Boolean = false  // 语音唤醒连续监听开关
 ) {
     // 便捷属性：获取当前服务商的配置
     val currentConfig: ProviderConfig
@@ -224,7 +232,10 @@ class SettingsManager(context: Context) {
             maxSteps = prefs.getInt("max_steps", 25),
             cloudCrashReportEnabled = prefs.getBoolean("cloud_crash_report_enabled", true),
             rootModeEnabled = prefs.getBoolean("root_mode_enabled", false),
-            suCommandEnabled = prefs.getBoolean("su_command_enabled", false)
+            suCommandEnabled = prefs.getBoolean("su_command_enabled", false),
+            asrApiKey = securePrefs.getString("asr_volc_api_key", "") ?: "",
+            wakeWord = prefs.getString("wake_word", DEFAULT_WAKE_WORD)?.ifBlank { DEFAULT_WAKE_WORD } ?: DEFAULT_WAKE_WORD,
+            wakeListeningEnabled = prefs.getBoolean("wake_listening_enabled", false)
         )
     }
 
@@ -355,5 +366,21 @@ class SettingsManager(context: Context) {
     fun updateSuCommandEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("su_command_enabled", enabled).apply()
         _settings.value = _settings.value.copy(suCommandEnabled = enabled)
+    }
+
+    fun updateAsrApiKey(apiKey: String) {
+        securePrefs.edit().putString("asr_volc_api_key", apiKey).apply()
+        _settings.value = _settings.value.copy(asrApiKey = apiKey)
+    }
+
+    fun updateWakeWord(wakeWord: String) {
+        val word = wakeWord.trim().ifEmpty { DEFAULT_WAKE_WORD }
+        prefs.edit().putString("wake_word", word).apply()
+        _settings.value = _settings.value.copy(wakeWord = word)
+    }
+
+    fun updateWakeListeningEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("wake_listening_enabled", enabled).apply()
+        _settings.value = _settings.value.copy(wakeListeningEnabled = enabled)
     }
 }

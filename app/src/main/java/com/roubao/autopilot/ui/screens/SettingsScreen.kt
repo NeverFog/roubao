@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
@@ -43,6 +45,7 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.roubao.autopilot.BuildConfig
 import com.roubao.autopilot.data.ApiProvider
 import com.roubao.autopilot.data.AppSettings
+import com.roubao.autopilot.data.DEFAULT_WAKE_WORD
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.ThemeMode
 import com.roubao.autopilot.utils.CrashHandler
@@ -62,10 +65,15 @@ fun SettingsScreen(
     onSelectProvider: (ApiProvider) -> Unit,
     shizukuAvailable: Boolean,
     shizukuPrivilegeLevel: String = "ADB", // "ADB", "ROOT", "NONE"
-    onFetchModels: ((onSuccess: (List<String>) -> Unit, onError: (String) -> Unit) -> Unit)? = null
+    onFetchModels: ((onSuccess: (List<String>) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
+    onUpdateAsrApiKey: (String) -> Unit = {},
+    onUpdateWakeWord: (String) -> Unit = {},
+    onUpdateWakeListeningEnabled: (Boolean) -> Unit = {}
 ) {
     val colors = BaoziTheme.colors
     var showApiKeyDialog by remember { mutableStateOf(false) }
+    var showAsrKeyDialog by remember { mutableStateOf(false) }
+    var showWakeWordDialog by remember { mutableStateOf(false) }
     var showModelDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showMaxStepsDialog by remember { mutableStateOf(false) }
@@ -394,6 +402,59 @@ fun SettingsScreen(
             )
         }
 
+        // 语音识别分组
+        item {
+            SettingsSection(title = "语音识别（火山 / 豆包）")
+        }
+
+        item {
+            SettingsItem(
+                icon = Icons.Default.Mic,
+                title = "ASR API Key",
+                subtitle = if (settings.asrApiKey.isNotEmpty()) "已设置 (${maskApiKey(settings.asrApiKey)})" else "未设置",
+                onClick = { showAsrKeyDialog = true }
+            )
+        }
+
+        item {
+            SettingsItem(
+                icon = Icons.Default.Hearing,
+                title = "语音唤醒",
+                subtitle = if (settings.wakeListeningEnabled) "已开启，说“${settings.wakeWord}”唤醒" else "已关闭",
+                onClick = { onUpdateWakeListeningEnabled(!settings.wakeListeningEnabled) },
+                trailing = {
+                    Switch(
+                        checked = settings.wakeListeningEnabled,
+                        onCheckedChange = { onUpdateWakeListeningEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.primary,
+                            checkedTrackColor = colors.primary.copy(alpha = 0.5f),
+                            uncheckedThumbColor = colors.textHint,
+                            uncheckedTrackColor = colors.backgroundInput
+                        )
+                    )
+                }
+            )
+        }
+
+        item {
+            SettingsItem(
+                icon = Icons.Default.Mic,
+                title = "唤醒词",
+                subtitle = settings.wakeWord,
+                onClick = { showWakeWordDialog = true }
+            )
+        }
+
+        item {
+            Text(
+                text = "语音唤醒开启后会持续使用麦克风，说唤醒词（如“${settings.wakeWord}，打开微信”）或先说唤醒词再说指令即可自动执行；任务执行期间自动暂停监听。所有识别到的语音都会发送到火山引擎，请注意隐私。",
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            )
+        }
+
         // 反馈分组
         item {
             SettingsSection(title = "反馈与调试")
@@ -590,6 +651,33 @@ fun SettingsScreen(
             onConfirm = {
                 onUpdateApiKey(it)
                 showApiKeyDialog = false
+            }
+        )
+    }
+
+    // ASR API Key 编辑对话框
+    if (showAsrKeyDialog) {
+        ApiKeyDialog(
+            currentKey = settings.asrApiKey,
+            title = "ASR API Key",
+            description = "请输入火山引擎 / 豆包语音识别 API Key",
+            onDismiss = { showAsrKeyDialog = false },
+            onConfirm = {
+                onUpdateAsrApiKey(it)
+                showAsrKeyDialog = false
+            }
+        )
+    }
+
+    // 唤醒词编辑对话框
+    if (showWakeWordDialog) {
+        WakeWordDialog(
+            currentWord = settings.wakeWord,
+            defaultWord = DEFAULT_WAKE_WORD,
+            onDismiss = { showWakeWordDialog = false },
+            onConfirm = {
+                onUpdateWakeWord(it)
+                showWakeWordDialog = false
             }
         )
     }
@@ -851,7 +939,9 @@ fun ThemeSelectDialog(
 fun ApiKeyDialog(
     currentKey: String,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (String) -> Unit,
+    title: String = "API Key",
+    description: String = "请输入您的 API Key"
 ) {
     val colors = BaoziTheme.colors
     var key by remember { mutableStateOf(currentKey) }
@@ -861,12 +951,12 @@ fun ApiKeyDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.backgroundCard,
         title = {
-            Text("API Key", color = colors.textPrimary)
+            Text(title, color = colors.textPrimary)
         },
         text = {
             Column {
                 Text(
-                    text = "请输入您的 API Key",
+                    text = description,
                     fontSize = 14.sp,
                     color = colors.textSecondary,
                     modifier = Modifier.padding(bottom = 16.dp)
@@ -918,6 +1008,66 @@ fun ApiKeyDialog(
     )
 }
 
+
+@Composable
+fun WakeWordDialog(
+    currentWord: String,
+    defaultWord: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val colors = BaoziTheme.colors
+    var word by remember { mutableStateOf(currentWord) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.backgroundCard,
+        title = {
+            Text("唤醒词", color = colors.textPrimary)
+        },
+        text = {
+            Column {
+                Text(
+                    text = "说唤醒词后开始接收指令，留空将恢复默认“$defaultWord”。",
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.backgroundInput)
+                        .padding(4.dp)
+                ) {
+                    BasicTextField(
+                        value = word,
+                        onValueChange = { word = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = colors.textPrimary,
+                            fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(colors.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(word) }) {
+                Text("确定", color = colors.primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.textSecondary)
+            }
+        }
+    )
+}
 
 /**
  * 模型选择对话框（合并了自定义输入和从 API 获取）

@@ -288,7 +288,11 @@ class MainActivity : ComponentActivity() {
                                     currentModel = settings.model,
                                     onRefreshShizuku = { refreshShizukuStatus() },
                                     onShizukuRequired = { showShizukuHelpDialog = true },
-                                    isExecuting = executing
+                                    isExecuting = executing,
+                                    asrApiKey = settings.asrApiKey,
+                                    wakeWord = settings.wakeWord,
+                                    wakeEnabled = settings.wakeListeningEnabled,
+                                    onUpdateWakeEnabled = { settingsManager.updateWakeListeningEnabled(it) }
                                 )
                             }
                             Screen.Capabilities -> CapabilitiesScreen()
@@ -329,7 +333,10 @@ class MainActivity : ComponentActivity() {
                                             onError(error.message ?: "未知错误")
                                         }
                                     }
-                                }
+                                },
+                                onUpdateAsrApiKey = { settingsManager.updateAsrApiKey(it) },
+                                onUpdateWakeWord = { settingsManager.updateWakeWord(it) },
+                                onUpdateWakeListeningEnabled = { settingsManager.updateWakeListeningEnabled(it) }
                             )
                         }
                     }

@@ -1,5 +1,8 @@
 package com.roubao.autopilot.ui.screens
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -18,6 +21,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -33,9 +40,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.agent.AgentState
+import com.roubao.autopilot.data.DEFAULT_WAKE_WORD
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.Primary
 import com.roubao.autopilot.ui.theme.Secondary
+import com.roubao.autopilot.voice.VoiceController
+import com.roubao.autopilot.voice.VoiceDraft
+import com.roubao.autopilot.voice.VoiceState
+import kotlinx.coroutines.launch
 
 /**
  * 预设命令
@@ -66,7 +78,11 @@ fun HomeScreen(
     currentModel: String = "",
     onRefreshShizuku: () -> Unit = {},
     onShizukuRequired: () -> Unit = {},
-    isExecuting: Boolean = false
+    isExecuting: Boolean = false,
+    asrApiKey: String = "",
+    wakeWord: String = DEFAULT_WAKE_WORD,
+    wakeEnabled: Boolean = false,
+    onUpdateWakeEnabled: (Boolean) -> Unit = {}
 ) {
     val colors = BaoziTheme.colors
     var inputText by remember { mutableStateOf("") }
@@ -75,6 +91,119 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val voiceController = remember { VoiceController(context.applicationContext) }
+    val voiceState by voiceController.state.collectAsState()
+    val voiceDraft = remember { VoiceDraft() }
+    var pendingVoiceAction by remember { mutableStateOf<String?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingVoiceAction
+        pendingVoiceAction = null
+        when (action) {
+            "single" -> {
+                if (granted) {
+                    voiceController.start(asrApiKey)
+                } else {
+                    voiceController.setError("需要麦克风权限才能使用语音输入")
+                }
+            }
+            "wake" -> {
+                if (granted) {
+                    onUpdateWakeEnabled(true)
+                } else {
+                    voiceController.setError("需要麦克风权限才能使用语音唤醒")
+                }
+            }
+        }
+    }
+
+    // 唤醒词连续监听：开关 / Key / 唤醒词变化时重启；任务执行期间暂停
+    LaunchedEffect(wakeEnabled, asrApiKey, wakeWord, isRunning) {
+        when {
+            !wakeEnabled -> voiceController.stopWakeMode()
+            isRunning -> voiceController.pauseWake()
+            else -> voiceController.startWakeMode(asrApiKey, wakeWord)
+        }
+    }
+
+    // 唤醒模式识别出指令后直接执行
+    val latestOnExecute by rememberUpdatedState(onExecute)
+    val currentShizukuAvailable by rememberUpdatedState(shizukuAvailable)
+    val currentOnShizukuRequired by rememberUpdatedState(onShizukuRequired)
+    DisposableEffect(Unit) {
+        voiceController.onCommand = { command ->
+            voiceDraft.reset()
+            inputText = command
+            if (currentShizukuAvailable && command.isNotBlank()) {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                latestOnExecute(command)
+            } else if (!currentShizukuAvailable) {
+                currentOnShizukuRequired()
+            }
+        }
+        onDispose { voiceController.release() }
+    }
+
+    fun startVoice() {
+        if (asrApiKey.isBlank()) {
+            voiceController.setError("请先在设置中配置语音识别 API Key")
+            return
+        }
+        if (!shizukuAvailable) {
+            onShizukuRequired()
+            return
+        }
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        voiceDraft.begin(inputText)
+        if (voiceController.hasMicPermission()) {
+            voiceController.start(asrApiKey)
+        } else {
+            pendingVoiceAction = "single"
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun stopVoiceAndExecute() {
+        coroutineScope.launch {
+            val result = voiceController.finish()
+            result.onSuccess { transcript ->
+                val text = voiceDraft.update(transcript, inputText).trim()
+                voiceDraft.reset()
+                inputText = text
+                if (text.isNotEmpty()) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                    onExecute(text)
+                }
+            }
+        }
+    }
+
+    fun handleToggleWake() {
+        if (wakeEnabled) {
+            onUpdateWakeEnabled(false)
+            return
+        }
+        if (!voiceController.hasMicPermission()) {
+            pendingVoiceAction = "wake"
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            onUpdateWakeEnabled(true)
+        }
+    }
+
+    // 单次录音的中间识别结果回填输入框（不覆盖手动编辑）
+    LaunchedEffect(voiceState.partialText, isRunning, wakeEnabled) {
+        if (!isRunning && !wakeEnabled && voiceState.partialText.isNotEmpty()) {
+            inputText = voiceDraft.update(voiceState.partialText, inputText)
+        }
+    }
 
     // 记录上一次的运行状态，用于检测任务结束
     var wasRunning by remember { mutableStateOf(false) }
@@ -180,7 +309,10 @@ fun HomeScreen(
             inputText = inputText,
             onInputChange = { inputText = it },
             onExecute = {
-                if (inputText.isNotBlank()) {
+                val voiceBusy = voiceState.state == VoiceState.STARTING ||
+                    voiceState.state == VoiceState.RECORDING ||
+                    voiceState.state == VoiceState.TRANSCRIBING
+                if (inputText.isNotBlank() && !voiceBusy) {
                     // 收起键盘并清除焦点
                     keyboardController?.hide()
                     focusManager.clearFocus()
@@ -197,6 +329,22 @@ fun HomeScreen(
             onInputClick = {
                 if (!shizukuAvailable) {
                     onShizukuRequired()
+                }
+            },
+            voiceState = voiceState.state,
+            voiceError = voiceState.error,
+            voicePartialText = voiceState.partialText,
+            wakeEnabled = wakeEnabled,
+            wakeWord = wakeWord,
+            onToggleWake = { handleToggleWake() },
+            onMicClick = {
+                when (voiceState.state) {
+                    VoiceState.IDLE -> startVoice()
+                    VoiceState.STARTING -> voiceController.cancel()
+                    VoiceState.RECORDING -> stopVoiceAndExecute()
+                    VoiceState.TRANSCRIBING,
+                    VoiceState.WAKE_LISTENING,
+                    VoiceState.WAKE_FOLLOW_UP -> Unit
                 }
             }
         )
@@ -438,118 +586,228 @@ fun InputArea(
     onStop: () -> Unit,
     isRunning: Boolean,
     enabled: Boolean,
-    onInputClick: () -> Unit = {}
+    onInputClick: () -> Unit = {},
+    voiceState: VoiceState = VoiceState.IDLE,
+    voiceError: String? = null,
+    voicePartialText: String = "",
+    wakeEnabled: Boolean = false,
+    wakeWord: String = DEFAULT_WAKE_WORD,
+    onToggleWake: () -> Unit = {},
+    onMicClick: () -> Unit = {}
 ) {
     val colors = BaoziTheme.colors
+    val singleVoiceBusy = voiceState == VoiceState.STARTING ||
+        voiceState == VoiceState.RECORDING ||
+        voiceState == VoiceState.TRANSCRIBING
+
+    val statusText = when {
+        !isRunning && voiceError != null -> voiceError
+        !isRunning && wakeEnabled && voiceState == VoiceState.WAKE_FOLLOW_UP -> "已唤醒，请说指令"
+        !isRunning && wakeEnabled && voiceState == VoiceState.WAKE_LISTENING ->
+            if (voicePartialText.isNotEmpty()) "正在识别：$voicePartialText"
+            else "正在等待唤醒词…（说“$wakeWord”开始）"
+        !isRunning && voiceState == VoiceState.STARTING -> "正在启动语音识别…"
+        !isRunning && voiceState == VoiceState.RECORDING ->
+            if (voicePartialText.isNotEmpty()) "正在识别，点击麦克风结束并执行：$voicePartialText"
+            else "正在识别，点击麦克风结束并执行"
+        !isRunning && voiceState == VoiceState.TRANSCRIBING -> "正在整理识别结果…"
+        else -> null
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = colors.backgroundCard,
         shadowElevation = 8.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (isRunning) Arrangement.Center else Arrangement.Start
-        ) {
-            if (isRunning) {
-                // 运行中只显示停止按钮
-                Button(
-                    onClick = onStop,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.error
-                    ),
-                    shape = RoundedCornerShape(24.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (statusText != null) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .padding(start = 24.dp, end = 24.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "停止",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (voiceState == VoiceState.STARTING || voiceState == VoiceState.TRANSCRIBING) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     Text(
-                        text = "停止执行",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
+                        text = statusText,
+                        fontSize = 12.sp,
+                        color = if (voiceError != null && (voiceState == VoiceState.IDLE || wakeEnabled)) {
+                            colors.error
+                        } else {
+                            colors.textSecondary
+                        },
+                        maxLines = 2
                     )
                 }
-            } else {
-                // 非运行状态显示输入框和发送按钮
-                // 输入框
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(colors.backgroundInput)
-                        .then(
-                            if (!enabled) {
-                                Modifier.clickable { onInputClick() }
-                            } else {
-                                Modifier
-                            }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isRunning) Arrangement.Center else Arrangement.Start
+            ) {
+                if (isRunning) {
+                    // 运行中只显示停止按钮
+                    Button(
+                        onClick = onStop,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.error
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "停止",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                ) {
-                    if (enabled) {
-                        // Shizuku 已连接，显示可编辑的输入框
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = onInputChange,
-                            textStyle = TextStyle(
-                                color = colors.textPrimary,
-                                fontSize = 15.sp
-                            ),
-                            cursorBrush = SolidColor(colors.primary),
-                            modifier = Modifier.fillMaxWidth(),
-                            decorationBox = { innerTextField ->
-                                Box {
-                                    if (inputText.isEmpty()) {
-                                        Text(
-                                            text = "告诉肉包你想做什么...",
-                                            color = colors.textHint,
-                                            fontSize = 15.sp
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            }
-                        )
-                    } else {
-                        // Shizuku 未连接，显示提示文字
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "请先连接 Shizuku",
-                            color = colors.textHint,
-                            fontSize = 15.sp
+                            text = "停止执行",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                // 发送按钮
-                IconButton(
-                    onClick = onExecute,
-                    enabled = enabled && inputText.isNotBlank(),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (inputText.isNotBlank() && enabled) colors.primary
-                            else colors.backgroundInput
+                } else {
+                    // 语音唤醒开关
+                    IconButton(
+                        onClick = onToggleWake,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (wakeEnabled) colors.primary.copy(alpha = 0.15f)
+                                else colors.backgroundInput
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Hearing,
+                            contentDescription = if (wakeEnabled) "关闭语音唤醒" else "开启语音唤醒",
+                            tint = if (wakeEnabled) colors.primary else colors.textSecondary,
+                            modifier = Modifier.size(22.dp)
                         )
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Send,
-                        contentDescription = "发送",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // 输入框
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(colors.backgroundInput)
+                            .then(
+                                if (!enabled) {
+                                    Modifier.clickable { onInputClick() }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        if (enabled) {
+                            // Shizuku 已连接，显示可编辑的输入框
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = onInputChange,
+                                textStyle = TextStyle(
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { innerTextField ->
+                                    Box {
+                                        if (inputText.isEmpty()) {
+                                            Text(
+                                                text = if (wakeEnabled) "说“$wakeWord”唤醒" else "告诉肉包你想做什么...",
+                                                color = colors.textHint,
+                                                fontSize = 15.sp
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                        } else {
+                            // Shizuku 未连接，显示提示文字
+                            Text(
+                                text = "请先连接 Shizuku",
+                                color = colors.textHint,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // 麦克风按钮（单次录音；唤醒模式开启时禁用）
+                    IconButton(
+                        onClick = onMicClick,
+                        enabled = enabled && !wakeEnabled && voiceState != VoiceState.TRANSCRIBING,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (voiceState == VoiceState.RECORDING) colors.primary
+                                else colors.backgroundInput
+                            )
+                    ) {
+                        when (voiceState) {
+                            VoiceState.STARTING,
+                            VoiceState.TRANSCRIBING -> CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primary
+                            )
+                            VoiceState.RECORDING -> Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "结束语音并执行",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "语音输入",
+                                tint = if (enabled && !wakeEnabled) colors.primary else colors.textHint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // 发送按钮
+                    IconButton(
+                        onClick = onExecute,
+                        enabled = enabled && inputText.isNotBlank() && !singleVoiceBusy,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (inputText.isNotBlank() && enabled && !singleVoiceBusy) colors.primary
+                                else colors.backgroundInput
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Send,
+                            contentDescription = "发送",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }

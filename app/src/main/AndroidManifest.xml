@@ -23,6 +23,9 @@
     <!-- 屏幕常亮 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- 语音输入录音 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- 查询所有已安装应用 (Android 11+) -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
