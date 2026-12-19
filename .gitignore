@@ -112,3 +112,7 @@ Thumbs.db
 .env.*
 secrets.properties
 api_keys.properties
+
+# 本地离线 ASR 模型与第三方 AAR（只保留在本地，不提交仓库）
+app/src/main/assets/asr/
+app/libs/sherpa-onnx-*.aar

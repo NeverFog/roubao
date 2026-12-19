@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
@@ -45,6 +46,8 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.roubao.autopilot.BuildConfig
 import com.roubao.autopilot.data.ApiProvider
 import com.roubao.autopilot.data.AppSettings
+import com.roubao.autopilot.data.ASR_PROVIDER_LOCAL
+import com.roubao.autopilot.data.ASR_PROVIDER_VOLC
 import com.roubao.autopilot.data.DEFAULT_WAKE_WORD
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.ThemeMode
@@ -67,13 +70,17 @@ fun SettingsScreen(
     shizukuPrivilegeLevel: String = "ADB", // "ADB", "ROOT", "NONE"
     onFetchModels: ((onSuccess: (List<String>) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     onUpdateAsrApiKey: (String) -> Unit = {},
+    onUpdateAsrProvider: (String) -> Unit = {},
     onUpdateWakeWord: (String) -> Unit = {},
-    onUpdateWakeListeningEnabled: (Boolean) -> Unit = {}
+    onUpdateWakeListeningEnabled: (Boolean) -> Unit = {},
+    onUpdateTtsEnabled: (Boolean) -> Unit = {}
 ) {
     val colors = BaoziTheme.colors
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var showAsrKeyDialog by remember { mutableStateOf(false) }
+    var showAsrProviderDialog by remember { mutableStateOf(false) }
     var showWakeWordDialog by remember { mutableStateOf(false) }
+    val asrLocal = settings.asrProvider != ASR_PROVIDER_VOLC
     var showModelDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showMaxStepsDialog by remember { mutableStateOf(false) }
@@ -404,16 +411,36 @@ fun SettingsScreen(
 
         // 语音识别分组
         item {
-            SettingsSection(title = "语音识别（火山 / 豆包）")
+            SettingsSection(title = "语音识别")
         }
 
         item {
             SettingsItem(
-                icon = Icons.Default.Mic,
-                title = "ASR API Key",
-                subtitle = if (settings.asrApiKey.isNotEmpty()) "已设置 (${maskApiKey(settings.asrApiKey)})" else "未设置",
-                onClick = { showAsrKeyDialog = true }
+                icon = Icons.Default.Settings,
+                title = "识别服务",
+                subtitle = if (asrLocal) "本地离线（SenseVoice）" else "火山引擎 / 豆包（云端）",
+                onClick = { showAsrProviderDialog = true }
             )
+        }
+
+        if (asrLocal) {
+            item {
+                Text(
+                    text = "使用设备本地的 SenseVoice 模型识别，无需 API Key、无需联网，音频不离开手机。首次使用需加载模型（约 230MB），请稍等片刻。",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+            }
+        } else {
+            item {
+                SettingsItem(
+                    icon = Icons.Default.Mic,
+                    title = "ASR API Key",
+                    subtitle = if (settings.asrApiKey.isNotEmpty()) "已设置 (${maskApiKey(settings.asrApiKey)})" else "未设置",
+                    onClick = { showAsrKeyDialog = true }
+                )
+            }
         }
 
         item {
@@ -447,8 +474,33 @@ fun SettingsScreen(
         }
 
         item {
+            SettingsItem(
+                icon = Icons.Default.VolumeUp,
+                title = "语音播报",
+                subtitle = if (settings.ttsEnabled) "已开启，识别到指令时播报“好的，准备……”" else "已关闭",
+                onClick = { onUpdateTtsEnabled(!settings.ttsEnabled) },
+                trailing = {
+                    Switch(
+                        checked = settings.ttsEnabled,
+                        onCheckedChange = { onUpdateTtsEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.primary,
+                            checkedTrackColor = colors.primary.copy(alpha = 0.5f),
+                            uncheckedThumbColor = colors.textHint,
+                            uncheckedTrackColor = colors.backgroundInput
+                        )
+                    )
+                }
+            )
+        }
+
+        item {
             Text(
-                text = "语音唤醒开启后会持续使用麦克风，说唤醒词（如“${settings.wakeWord}，打开微信”）或先说唤醒词再说指令即可自动执行；任务执行期间自动暂停监听。所有识别到的语音都会发送到火山引擎，请注意隐私。",
+                text = if (asrLocal) {
+                    "语音唤醒开启后会持续使用麦克风，说唤醒词（如“${settings.wakeWord}，打开微信”）或先说唤醒词再说指令即可自动执行；任务执行期间自动暂停监听。识别全部在手机本地完成。"
+                } else {
+                    "语音唤醒开启后会持续使用麦克风，说唤醒词（如“${settings.wakeWord}，打开微信”）或先说唤醒词再说指令即可自动执行；任务执行期间自动暂停监听。语音会发送到火山引擎识别，请注意隐私。"
+                },
                 fontSize = 12.sp,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
@@ -665,6 +717,18 @@ fun SettingsScreen(
             onConfirm = {
                 onUpdateAsrApiKey(it)
                 showAsrKeyDialog = false
+            }
+        )
+    }
+
+    // 识别服务选择对话框
+    if (showAsrProviderDialog) {
+        AsrProviderDialog(
+            currentProvider = settings.asrProvider,
+            onDismiss = { showAsrProviderDialog = false },
+            onSelect = {
+                onUpdateAsrProvider(it)
+                showAsrProviderDialog = false
             }
         )
     }
@@ -1008,6 +1072,70 @@ fun ApiKeyDialog(
     )
 }
 
+
+@Composable
+fun AsrProviderDialog(
+    currentProvider: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    val colors = BaoziTheme.colors
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.backgroundCard,
+        title = { Text("识别服务", color = colors.textPrimary) },
+        text = {
+            Column {
+                AsrProviderOption(
+                    selected = currentProvider == ASR_PROVIDER_LOCAL,
+                    title = "本地离线（SenseVoice）",
+                    subtitle = "免费、离线、无需 API Key，模型约 230MB",
+                    onClick = { onSelect(ASR_PROVIDER_LOCAL) }
+                )
+                AsrProviderOption(
+                    selected = currentProvider == ASR_PROVIDER_VOLC,
+                    title = "火山引擎 / 豆包（云端）",
+                    subtitle = "流式识别，需要 ASR API Key",
+                    onClick = { onSelect(ASR_PROVIDER_VOLC) }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = colors.textSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AsrProviderOption(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val colors = BaoziTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(selectedColor = colors.primary)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, color = colors.textPrimary)
+            Text(subtitle, fontSize = 12.sp, color = colors.textSecondary)
+        }
+    }
+}
 
 @Composable
 fun WakeWordDialog(

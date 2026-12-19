@@ -9,6 +9,11 @@ import com.roubao.autopilot.vlm.VLMClient
 import org.json.JSONObject
 
 /**
+ * 技能意图匹配的 API 调用失败，需要终止整个任务而不是回退继续
+ */
+class SkillApiException(message: String) : Exception(message)
+
+/**
  * Skill 管理器
  *
  * 作为 Skill 层的统一入口，负责：
@@ -113,15 +118,13 @@ $skillsInfo
 4. 例如"点个汉堡"、"帮我点外卖"、"想吃炸鸡" 都应该匹配 order_food
 5. "附近好吃的"、"推荐美食" 应该匹配 find_food"""
 
-        return try {
-            val result = client.predict(prompt)
-            result.getOrNull()?.let { response ->
-                parseIntentResponse(response)
-            }
-        } catch (e: Exception) {
-            println("[SkillManager] LLM 意图匹配失败: ${e.message}")
-            null
+        val result = client.predict(prompt)
+        if (result.isFailure) {
+            val message = result.exceptionOrNull()?.message ?: "未知错误"
+            println("[SkillManager] LLM 意图匹配失败: $message")
+            throw SkillApiException(message)
         }
+        return parseIntentResponse(result.getOrThrow())
     }
 
     /**

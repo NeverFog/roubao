@@ -19,6 +19,11 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        ndk {
+            // sherpa-onnx AAR 包含多 ABI，当前只需 arm64-v8a 以控制 APK 体积
+            abiFilters.add("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -55,6 +60,11 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    androidResources {
+        // ONNX 模型保持不压缩，避免运行时解压大文件
+        noCompress.add("onnx")
+    }
 }
 
 dependencies {
@@ -87,6 +97,9 @@ dependencies {
 
     // JSON
     implementation("org.json:json:20231013")
+
+    // 本地离线语音识别（AAR 仅本地保留，不纳入 Git 仓库）
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
 
     // Firebase Crashlytics
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))

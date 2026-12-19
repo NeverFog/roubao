@@ -7,6 +7,7 @@ import com.roubao.autopilot.App
 import com.roubao.autopilot.controller.AppScanner
 import com.roubao.autopilot.controller.DeviceController
 import com.roubao.autopilot.data.ExecutionStep
+import com.roubao.autopilot.skills.SkillApiException
 import com.roubao.autopilot.skills.SkillManager
 import com.roubao.autopilot.ui.OverlayService
 import com.roubao.autopilot.vlm.GUIOwlClient
@@ -103,7 +104,11 @@ class MobileAgent(
 
         // 使用 LLM 匹配 Skill，生成上下文信息给 Agent（不执行任何操作）
         log("正在分析意图...")
-        val skillContext = skillManager?.generateAgentContextWithLLM(instruction)
+        val skillContext = try {
+            skillManager?.generateAgentContextWithLLM(instruction)
+        } catch (e: SkillApiException) {
+            return stopForApiFailure("技能意图匹配", e)
+        }
 
         val infoPool = InfoPool(instruction = instruction)
 
@@ -231,8 +236,7 @@ class MobileAgent(
                     }
 
                     if (planResponse.isFailure) {
-                        log("Manager 调用失败: ${planResponse.exceptionOrNull()?.message}")
-                        continue
+                        return stopForApiFailure("Manager", planResponse.exceptionOrNull())
                     }
 
                     val planResult = manager.parseResponse(planResponse.getOrThrow())
@@ -305,8 +309,7 @@ class MobileAgent(
                 }
 
                 if (actionResponse.isFailure) {
-                    log("Executor 调用失败: ${actionResponse.exceptionOrNull()?.message}")
-                    continue
+                    return stopForApiFailure("Executor", actionResponse.exceptionOrNull())
                 }
 
                 val responseText = actionResponse.getOrThrow()
@@ -428,11 +431,10 @@ class MobileAgent(
                 val reflectPrompt = reflector.getPrompt(infoPool)
                 val reflectResponse = vlmClient.predict(reflectPrompt, listOf(screenshot, afterScreenshot))
 
-                val reflectResult = if (reflectResponse.isSuccess) {
-                    reflector.parseResponse(reflectResponse.getOrThrow())
-                } else {
-                    ReflectorResult("C", "Failed to call reflector")
+                if (reflectResponse.isFailure) {
+                    return stopForApiFailure("Reflector", reflectResponse.exceptionOrNull())
                 }
+                val reflectResult = reflector.parseResponse(reflectResponse.getOrThrow())
 
                 log("结果: ${reflectResult.outcome} - ${reflectResult.errorDescription.take(50)}")
 
@@ -468,9 +470,10 @@ class MobileAgent(
 
                     val notePrompt = notetaker.getPrompt(infoPool)
                     val noteResponse = vlmClient.predict(notePrompt, listOf(afterScreenshot))
-                    if (noteResponse.isSuccess) {
-                        infoPool.importantNotes = notetaker.parseResponse(noteResponse.getOrThrow())
+                    if (noteResponse.isFailure) {
+                        return stopForApiFailure("Notetaker", noteResponse.exceptionOrNull())
                     }
+                    infoPool.importantNotes = notetaker.parseResponse(noteResponse.getOrThrow())
                 }
             }
         } catch (e: CancellationException) {
@@ -551,8 +554,7 @@ class MobileAgent(
                 val response = client.predict(instruction, screenshot)
 
                 if (response.isFailure) {
-                    log("GUI-Owl 调用失败: ${response.exceptionOrNull()?.message}")
-                    continue
+                    return stopForApiFailure("GUI-Owl", response.exceptionOrNull())
                 }
 
                 val result = response.getOrThrow()
@@ -753,8 +755,7 @@ class MobileAgent(
                 val response = client.predict(instruction, screenshot)
 
                 if (response.isFailure) {
-                    log("MAI-UI 调用失败: ${response.exceptionOrNull()?.message}")
-                    continue
+                    return stopForApiFailure("MAI-UI", response.exceptionOrNull())
                 }
 
                 val result = response.getOrThrow()
@@ -1105,6 +1106,21 @@ class MobileAgent(
                 infoPool.errorFlagPlan = true
             }
         }
+    }
+
+    /**
+     * 模型 API 调用失败（客户端内部已重试两次）后的统一停止处理：
+     * 不进入下一步，记录日志、隐藏悬浮窗并结束任务。
+     */
+    private fun stopForApiFailure(apiName: String, error: Throwable?): AgentResult {
+        val message = error?.message ?: "未知错误"
+        log("$apiName 调用失败: $message")
+        log("API 调用失败，已停止执行")
+        OverlayService.update("API 调用失败，已停止")
+        OverlayService.hide(context)
+        updateState { copy(isRunning = false, isCompleted = false) }
+        bringAppToFront()
+        return AgentResult(success = false, message = "API 调用失败: $message")
     }
 
     // 停止回调（由 MainActivity 设置，用于取消协程）

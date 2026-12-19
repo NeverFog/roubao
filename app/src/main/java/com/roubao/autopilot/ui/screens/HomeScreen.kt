@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,21 +30,34 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roubao.autopilot.agent.AgentState
+import com.roubao.autopilot.data.ASR_PROVIDER_LOCAL
+import com.roubao.autopilot.data.ASR_PROVIDER_VOLC
 import com.roubao.autopilot.data.DEFAULT_WAKE_WORD
 import com.roubao.autopilot.ui.theme.BaoziTheme
 import com.roubao.autopilot.ui.theme.Primary
 import com.roubao.autopilot.ui.theme.Secondary
+import com.roubao.autopilot.voice.SpeechOutput
 import com.roubao.autopilot.voice.VoiceController
 import com.roubao.autopilot.voice.VoiceDraft
 import com.roubao.autopilot.voice.VoiceState
@@ -80,9 +94,12 @@ fun HomeScreen(
     onShizukuRequired: () -> Unit = {},
     isExecuting: Boolean = false,
     asrApiKey: String = "",
+    asrProvider: String = ASR_PROVIDER_LOCAL,
     wakeWord: String = DEFAULT_WAKE_WORD,
     wakeEnabled: Boolean = false,
-    onUpdateWakeEnabled: (Boolean) -> Unit = {}
+    onUpdateWakeEnabled: (Boolean) -> Unit = {},
+    ttsEnabled: Boolean = true,
+    onUpdateTtsEnabled: (Boolean) -> Unit = {}
 ) {
     val colors = BaoziTheme.colors
     var inputText by remember { mutableStateOf("") }
@@ -106,7 +123,7 @@ fun HomeScreen(
         when (action) {
             "single" -> {
                 if (granted) {
-                    voiceController.start(asrApiKey)
+                    voiceController.start(asrApiKey, asrProvider)
                 } else {
                     voiceController.setError("需要麦克风权限才能使用语音输入")
                 }
@@ -121,24 +138,46 @@ fun HomeScreen(
         }
     }
 
-    // 唤醒词连续监听：开关 / Key / 唤醒词变化时重启；任务执行期间暂停
-    LaunchedEffect(wakeEnabled, asrApiKey, wakeWord, isRunning) {
-        when {
-            !wakeEnabled -> voiceController.stopWakeMode()
-            isRunning -> voiceController.pauseWake()
-            else -> voiceController.startWakeMode(asrApiKey, wakeWord)
+    // 唤醒词连续监听：开关 / 识别服务 / Key / 唤醒词变化时启动或停止
+    LaunchedEffect(wakeEnabled, asrProvider, asrApiKey, wakeWord) {
+        if (wakeEnabled) {
+            voiceController.startWakeMode(asrApiKey, wakeWord, asrProvider)
+        } else {
+            voiceController.stopWakeMode()
         }
     }
 
-    // 唤醒模式识别出指令后直接执行
+    // 任务执行期间保持监听，仅匹配“停止/取消”等打断词
+    LaunchedEffect(wakeEnabled, isRunning) {
+        voiceController.setInterruptMode(wakeEnabled && isRunning)
+    }
+
+    // 语音播报：开启时预热本地 TTS
+    LaunchedEffect(ttsEnabled) {
+        if (ttsEnabled) SpeechOutput.warmUp(context) else SpeechOutput.stop()
+    }
+
+    // 单独唤醒时播报提示
+    LaunchedEffect(voiceState.state, wakeEnabled, ttsEnabled) {
+        if (wakeEnabled && ttsEnabled && voiceState.state == VoiceState.WAKE_FOLLOW_UP) {
+            SpeechOutput.speak(context, "我在，请说指令")
+        }
+    }
+
+    // 唤醒模式识别出指令后直接执行；执行中识别到停止词则打断任务
     val latestOnExecute by rememberUpdatedState(onExecute)
+    val latestOnStop by rememberUpdatedState(onStop)
     val currentShizukuAvailable by rememberUpdatedState(shizukuAvailable)
     val currentOnShizukuRequired by rememberUpdatedState(onShizukuRequired)
+    val currentTtsEnabled by rememberUpdatedState(ttsEnabled)
     DisposableEffect(Unit) {
         voiceController.onCommand = { command ->
             voiceDraft.reset()
             inputText = command
             if (currentShizukuAvailable && command.isNotBlank()) {
+                if (currentTtsEnabled) {
+                    SpeechOutput.speak(context, "好的，准备$command")
+                }
                 keyboardController?.hide()
                 focusManager.clearFocus()
                 latestOnExecute(command)
@@ -146,11 +185,20 @@ fun HomeScreen(
                 currentOnShizukuRequired()
             }
         }
-        onDispose { voiceController.release() }
+        voiceController.onInterrupt = {
+            if (currentTtsEnabled) {
+                SpeechOutput.speak(context, "好的，已停止")
+            }
+            latestOnStop()
+        }
+        onDispose {
+            voiceController.release()
+            SpeechOutput.release()
+        }
     }
 
     fun startVoice() {
-        if (asrApiKey.isBlank()) {
+        if (asrProvider == ASR_PROVIDER_VOLC && asrApiKey.isBlank()) {
             voiceController.setError("请先在设置中配置语音识别 API Key")
             return
         }
@@ -162,7 +210,7 @@ fun HomeScreen(
         focusManager.clearFocus()
         voiceDraft.begin(inputText)
         if (voiceController.hasMicPermission()) {
-            voiceController.start(asrApiKey)
+            voiceController.start(asrApiKey, asrProvider)
         } else {
             pendingVoiceAction = "single"
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -177,11 +225,25 @@ fun HomeScreen(
                 voiceDraft.reset()
                 inputText = text
                 if (text.isNotEmpty()) {
+                    if (ttsEnabled) {
+                        SpeechOutput.speak(context, "好的，准备$text")
+                    }
                     keyboardController?.hide()
                     focusManager.clearFocus()
                     onExecute(text)
                 }
             }
+        }
+    }
+
+    fun handleToggleTts() {
+        val next = !ttsEnabled
+        onUpdateTtsEnabled(next)
+        if (next) {
+            SpeechOutput.warmUp(context)
+            SpeechOutput.speak(context, "语音播报已开启")
+        } else {
+            SpeechOutput.stop()
         }
     }
 
@@ -241,7 +303,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "肉包",
                         fontSize = 28.sp,
@@ -255,19 +317,65 @@ fun HomeScreen(
                     )
                 }
 
-                // 未连接时显示刷新按钮
-                if (!shizukuAvailable) {
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // 右上角：语音唤醒（聆听）与语音播报（嘴巴说话）开关
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     IconButton(
-                        onClick = onRefreshShizuku,
+                        onClick = { handleToggleWake() },
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.backgroundCard)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (wakeEnabled) colors.primary.copy(alpha = 0.15f)
+                                else colors.backgroundInput
+                            )
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "刷新 Shizuku 状态",
-                            tint = colors.primary
+                            imageVector = Icons.Default.Hearing,
+                            contentDescription = if (wakeEnabled) "关闭语音唤醒" else "开启语音唤醒",
+                            tint = if (wakeEnabled) colors.primary else colors.textSecondary,
+                            modifier = Modifier.size(22.dp)
                         )
+                    }
+
+                    IconButton(
+                        onClick = { handleToggleTts() },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (ttsEnabled) colors.primary.copy(alpha = 0.15f)
+                                else colors.backgroundInput
+                            )
+                            .semantics {
+                                contentDescription = if (ttsEnabled) "关闭语音播报" else "开启语音播报"
+                            }
+                    ) {
+                        SpeakingMouthIcon(
+                            tint = if (ttsEnabled) colors.primary else colors.textSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    if (!shizukuAvailable) {
+                        IconButton(
+                            onClick = onRefreshShizuku,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(colors.backgroundCard)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "刷新 Shizuku 状态",
+                                tint = colors.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -334,9 +442,9 @@ fun HomeScreen(
             voiceState = voiceState.state,
             voiceError = voiceState.error,
             voicePartialText = voiceState.partialText,
+            voiceLoading = voiceState.loadingModel,
             wakeEnabled = wakeEnabled,
             wakeWord = wakeWord,
-            onToggleWake = { handleToggleWake() },
             onMicClick = {
                 when (voiceState.state) {
                     VoiceState.IDLE -> startVoice()
@@ -590,9 +698,9 @@ fun InputArea(
     voiceState: VoiceState = VoiceState.IDLE,
     voiceError: String? = null,
     voicePartialText: String = "",
+    voiceLoading: Boolean = false,
     wakeEnabled: Boolean = false,
     wakeWord: String = DEFAULT_WAKE_WORD,
-    onToggleWake: () -> Unit = {},
     onMicClick: () -> Unit = {}
 ) {
     val colors = BaoziTheme.colors
@@ -601,7 +709,9 @@ fun InputArea(
         voiceState == VoiceState.TRANSCRIBING
 
     val statusText = when {
+        isRunning && wakeEnabled -> "执行中，说“停止”可语音打断"
         !isRunning && voiceError != null -> voiceError
+        !isRunning && voiceLoading -> "正在加载本地语音模型…"
         !isRunning && wakeEnabled && voiceState == VoiceState.WAKE_FOLLOW_UP -> "已唤醒，请说指令"
         !isRunning && wakeEnabled && voiceState == VoiceState.WAKE_LISTENING ->
             if (voicePartialText.isNotEmpty()) "正在识别：$voicePartialText"
@@ -627,7 +737,7 @@ fun InputArea(
                         .padding(start = 24.dp, end = 24.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (voiceState == VoiceState.STARTING || voiceState == VoiceState.TRANSCRIBING) {
+                    if (voiceLoading || voiceState == VoiceState.STARTING || voiceState == VoiceState.TRANSCRIBING) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(12.dp),
                             strokeWidth = 2.dp,
@@ -681,27 +791,6 @@ fun InputArea(
                         )
                     }
                 } else {
-                    // 语音唤醒开关
-                    IconButton(
-                        onClick = onToggleWake,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (wakeEnabled) colors.primary.copy(alpha = 0.15f)
-                                else colors.backgroundInput
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Hearing,
-                            contentDescription = if (wakeEnabled) "关闭语音唤醒" else "开启语音唤醒",
-                            tint = if (wakeEnabled) colors.primary else colors.textSecondary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
                     // 输入框
                     Box(
                         modifier = Modifier
@@ -811,5 +900,64 @@ fun InputArea(
                 }
             }
         }
+    }
+}
+
+/**
+ * 语音播报图标：人的侧脸剪影（保留嘴巴所在的前半张脸、右侧约 70%），带眼睛、张开的嘴和声波。
+ */
+@Composable
+fun SpeakingMouthIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeWidth = w * 0.075f
+
+        // 侧脸剪影：额头 → 短鼻 → 唇 → 下巴，左侧裁掉约 30%
+        val face = Path().apply {
+            moveTo(w * 0.30f, h * 0.18f)
+            cubicTo(w * 0.38f, h * 0.09f, w * 0.58f, h * 0.10f, w * 0.65f, h * 0.24f)
+            cubicTo(w * 0.67f, h * 0.29f, w * 0.67f, h * 0.34f, w * 0.71f, h * 0.39f)
+            cubicTo(w * 0.74f, h * 0.42f, w * 0.72f, h * 0.45f, w * 0.66f, h * 0.46f)
+            cubicTo(w * 0.70f, h * 0.48f, w * 0.70f, h * 0.51f, w * 0.66f, h * 0.52f)
+            cubicTo(w * 0.71f, h * 0.54f, w * 0.70f, h * 0.58f, w * 0.65f, h * 0.59f)
+            cubicTo(w * 0.64f, h * 0.67f, w * 0.63f, h * 0.75f, w * 0.57f, h * 0.80f)
+            cubicTo(w * 0.51f, h * 0.85f, w * 0.39f, h * 0.86f, w * 0.30f, h * 0.86f)
+            close()
+        }
+        // 眼睛与张开的嘴巴（EvenOdd 镂空，露出按钮背景色）
+        val cutouts = Path().apply {
+            addOval(Rect(w * 0.435f, h * 0.30f, w * 0.515f, h * 0.38f))
+            addOval(Rect(w * 0.49f, h * 0.52f, w * 0.68f, h * 0.62f))
+        }
+        val icon = Path().apply {
+            fillType = PathFillType.EvenOdd
+            addPath(face)
+            addPath(cutouts)
+        }
+        drawPath(path = icon, color = tint)
+
+        // 嘴前的声音弧线
+        drawArc(
+            color = tint,
+            startAngle = -55f,
+            sweepAngle = 110f,
+            useCenter = false,
+            topLeft = Offset(w * 0.80f, h * 0.45f),
+            size = Size(w * 0.10f, h * 0.24f),
+            style = Stroke(width = strokeWidth * 0.85f, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = tint,
+            startAngle = -55f,
+            sweepAngle = 110f,
+            useCenter = false,
+            topLeft = Offset(w * 0.80f, h * 0.35f),
+            size = Size(w * 0.18f, h * 0.44f),
+            style = Stroke(width = strokeWidth * 0.8f, cap = StrokeCap.Round)
+        )
     }
 }

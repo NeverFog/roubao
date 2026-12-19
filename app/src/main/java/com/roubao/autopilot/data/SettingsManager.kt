@@ -82,6 +82,12 @@ const val DEFAULT_MODEL = "qwen3-vl-plus"
 const val DEFAULT_WAKE_WORD = "小灵"
 
 /**
+ * 语音识别服务商
+ */
+const val ASR_PROVIDER_LOCAL = "local"
+const val ASR_PROVIDER_VOLC = "volc"
+
+/**
  * 应用设置
  */
 data class AppSettings(
@@ -94,8 +100,10 @@ data class AppSettings(
     val rootModeEnabled: Boolean = false,
     val suCommandEnabled: Boolean = false,
     val asrApiKey: String = "",  // 火山引擎 / 豆包语音识别 Key
+    val asrProvider: String = ASR_PROVIDER_LOCAL,  // local（离线）/ volc（云端）
     val wakeWord: String = DEFAULT_WAKE_WORD,
-    val wakeListeningEnabled: Boolean = false  // 语音唤醒连续监听开关
+    val wakeListeningEnabled: Boolean = false,  // 语音唤醒连续监听开关
+    val ttsEnabled: Boolean = true  // 语音播报（语义输出）开关
 ) {
     // 便捷属性：获取当前服务商的配置
     val currentConfig: ProviderConfig
@@ -234,8 +242,10 @@ class SettingsManager(context: Context) {
             rootModeEnabled = prefs.getBoolean("root_mode_enabled", false),
             suCommandEnabled = prefs.getBoolean("su_command_enabled", false),
             asrApiKey = securePrefs.getString("asr_volc_api_key", "") ?: "",
+            asrProvider = prefs.getString("asr_provider", ASR_PROVIDER_LOCAL) ?: ASR_PROVIDER_LOCAL,
             wakeWord = prefs.getString("wake_word", DEFAULT_WAKE_WORD)?.ifBlank { DEFAULT_WAKE_WORD } ?: DEFAULT_WAKE_WORD,
-            wakeListeningEnabled = prefs.getBoolean("wake_listening_enabled", false)
+            wakeListeningEnabled = prefs.getBoolean("wake_listening_enabled", false),
+            ttsEnabled = prefs.getBoolean("tts_enabled", true)
         )
     }
 
@@ -373,6 +383,12 @@ class SettingsManager(context: Context) {
         _settings.value = _settings.value.copy(asrApiKey = apiKey)
     }
 
+    fun updateAsrProvider(provider: String) {
+        val valid = if (provider == ASR_PROVIDER_VOLC) ASR_PROVIDER_VOLC else ASR_PROVIDER_LOCAL
+        prefs.edit().putString("asr_provider", valid).apply()
+        _settings.value = _settings.value.copy(asrProvider = valid)
+    }
+
     fun updateWakeWord(wakeWord: String) {
         val word = wakeWord.trim().ifEmpty { DEFAULT_WAKE_WORD }
         prefs.edit().putString("wake_word", word).apply()
@@ -382,5 +398,10 @@ class SettingsManager(context: Context) {
     fun updateWakeListeningEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("wake_listening_enabled", enabled).apply()
         _settings.value = _settings.value.copy(wakeListeningEnabled = enabled)
+    }
+
+    fun updateTtsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("tts_enabled", enabled).apply()
+        _settings.value = _settings.value.copy(ttsEnabled = enabled)
     }
 }

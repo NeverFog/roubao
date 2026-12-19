@@ -290,9 +290,12 @@ class MainActivity : ComponentActivity() {
                                     onShizukuRequired = { showShizukuHelpDialog = true },
                                     isExecuting = executing,
                                     asrApiKey = settings.asrApiKey,
+                                    asrProvider = settings.asrProvider,
                                     wakeWord = settings.wakeWord,
                                     wakeEnabled = settings.wakeListeningEnabled,
-                                    onUpdateWakeEnabled = { settingsManager.updateWakeListeningEnabled(it) }
+                                    onUpdateWakeEnabled = { settingsManager.updateWakeListeningEnabled(it) },
+                                    ttsEnabled = settings.ttsEnabled,
+                                    onUpdateTtsEnabled = { settingsManager.updateTtsEnabled(it) }
                                 )
                             }
                             Screen.Capabilities -> CapabilitiesScreen()
@@ -335,8 +338,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onUpdateAsrApiKey = { settingsManager.updateAsrApiKey(it) },
+                                onUpdateAsrProvider = { settingsManager.updateAsrProvider(it) },
                                 onUpdateWakeWord = { settingsManager.updateWakeWord(it) },
-                                onUpdateWakeListeningEnabled = { settingsManager.updateWakeListeningEnabled(it) }
+                                onUpdateWakeListeningEnabled = { settingsManager.updateWakeListeningEnabled(it) },
+                                onUpdateTtsEnabled = { settingsManager.updateTtsEnabled(it) }
                             )
                         }
                     }
